@@ -30,7 +30,8 @@ focus. Three parts work towards that:
   `MutationObserver` adds them in its callback, before the browser paints.
 - **Editor: the mirror.** The focused textarea's text turns transparent and a styled
   copy (`.roam-zen-mirror`) sits right behind it, patched from `parse()` and kept in
-  step frame by frame.
+  step frame by frame. It lives in the shadow root of a `display: contents` host
+  (`.roam-zen-mirror-host`) with its own adopted stylesheet (`MIRROR_CSS`).
 
 ### Things that are easy to get wrong
 
@@ -40,13 +41,19 @@ focus. Three parts work towards that:
   they are traded for an equal negative margin (quotes, callouts) or proven
   width-safe for the font (`checkFont`: real bold/italic in the mirror, and the
   `roam-zen--neutralBold` stroke in the rendered view only when bold isn't).
-- **The mirror must never wrap differently from the textarea.** `tick` compares
+- **The mirror must never wrap differently from the textarea.** `measure` compares
   heights and falls back to Roam's plain editor when the mirror needs more lines.
   Don't remove that check; it's what keeps a misaligned mirror from leaving styled
   text away from the caret.
 - **Never assign `textarea.value` and never write the block.** Roam Zen only reads.
   Roam changes the textarea without `input` events (autocomplete, hotkeys), which is
   why the mirror polls in `requestAnimationFrame` rather than listening.
+- **`tick` runs every frame, so it must stay cheap.** It only compares the text.
+  Anything that needs layout (sizes, places, `scrollHeight`) belongs in `measure`,
+  which a `ResizeObserver` calls after layout; with a heavy theme each forced style
+  recalculation costs ~20 ms. Keep the mirror in its shadow root: changes there
+  don't reach other extensions' `MutationObserver`s, whose work (forced layouts
+  included) would otherwise run in `tick`'s microtasks on every keystroke.
 - **Alias destinations are paired by position.** `addAliasTails` matches the nth
   alias in the source to the nth `.rm-alias` on screen, and gives up (only `]`) when
   the counts differ. `findAliases` must skip what Roam doesn't render as an alias

@@ -125,7 +125,7 @@ must not move.
     TODO or callout labels.
 16. **Teardown.** Disable the extension: no `#roam-zen-style` or
     `#roam-zen-portal`, no `roam-zen` classes on `body`, no
-    `.roam-zen-mirror`, `.roam-zen-todo` or `.roam-zen-callout` elements, no
+    `.roam-zen-mirror-host`, `.roam-zen-todo` or `.roam-zen-callout` elements, no
     `data-roam-zen-tail` or `data-roam-zen-quote` attributes, no
     `--roam-zen-quote-indent` inline properties, and Roam's own rendering is
     back.

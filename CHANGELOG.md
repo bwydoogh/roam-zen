@@ -12,7 +12,9 @@ All notable changes to this project are documented here.
   open its linked references: the styled editor only measures when the block
   changes size, clicking into a block reuses the theme colours it read before,
   and new content is decorated without going over the whole page again.
-  Heavy themes like Roam Studio made both noticeably slow.
+  The styled editor also no longer wakes other extensions that watch the page
+  on every keystroke. Heavy themes like Roam Studio made all of this
+  noticeably slow.
 - Width-neutral bold is on by default and only applies when the font's bold is
   wider than its regular, as in Roam's default font. Fonts whose bold has the
   same width keep their real bold.

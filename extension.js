@@ -65,6 +65,8 @@ const V = ':is(.roam-block, [id="span-portal"])';
 // Each rendered alias gets the rest of its source, "](destination)", in an
 // attribute that CSS shows dimmed after the alias text.
 const ALIAS_TAIL = "data-roam-zen-tail";
+// The element that holds the editor mirror in its shadow root.
+const MIRROR_HOST = "roam-zen-mirror-host";
 
 // The label Roam Zen puts in a callout's first line.
 const CALLOUT_LABEL = "roam-zen-callout";
@@ -319,6 +321,12 @@ const CSS = `
     color: transparent;
     -webkit-text-fill-color: transparent;
   }
+`;
+
+// The mirror's own styles. The mirror lives in a shadow root (see attach), so
+// they are adopted there; the page's CSS doesn't reach it, but inherited
+// properties and custom properties such as --inline-highlight-color do.
+const MIRROR_CSS = `
   .roam-zen-mirror {
     position: absolute;
     pointer-events: none;
@@ -644,7 +652,7 @@ function decorate(roots = [document]) {
 
 // Roam Zen's own nodes hold nothing to decorate: the mirror changes as you
 // type, and the labels are added by decorate itself.
-const OWN = `.roam-zen-mirror, .${TODO_LABEL}, .${CALLOUT_LABEL}`;
+const OWN = `.${MIRROR_HOST}, .${TODO_LABEL}, .${CALLOUT_LABEL}`;
 
 // Only what was added is decorated, not the whole page: opening a page's
 // linked references adds many nodes in many batches.
@@ -884,7 +892,7 @@ function render(e) {
   const type = callout ? callout[4].slice(1).toLowerCase() : "";
   if (type && mirror.dataset.calloutType !== type) {
     mirror.dataset.calloutType = type;
-    const look = probe(mirror.parentNode, "div", `rm-callout rm-callout--${type}`);
+    const look = probe(e.ta.parentNode, "div", `rm-callout rm-callout--${type}`);
     mirror.style.setProperty("--roam-zen-callout-bg", look.bg);
     mirror.style.setProperty("--roam-zen-callout-bar", look.bar);
     mirror.style.setProperty("--roam-zen-callout-color", look.accent);
@@ -928,13 +936,34 @@ const COPIED = [
 
 let editing = null;
 
+// The mirror sits in a shadow root on an element that takes no box of its own
+// (display: contents), so it is laid out exactly as if it were the textarea's
+// sibling. What changes inside a shadow root doesn't reach MutationObservers on
+// the page: without it, every keystroke in the mirror woke the observers of
+// other extensions, and any layout they forced was spent in tick.
+let mirrorSheet = null;
+
+function mirrorHost(mirror) {
+  if (!mirrorSheet) {
+    mirrorSheet = new CSSStyleSheet();
+    mirrorSheet.replaceSync(MIRROR_CSS);
+  }
+  const host = document.createElement("div");
+  host.className = MIRROR_HOST;
+  host.style.display = "contents";
+  host.setAttribute("aria-hidden", "true");
+  const root = host.attachShadow({ mode: "open" });
+  root.adoptedStyleSheets = [mirrorSheet];
+  root.append(mirror);
+  return host;
+}
+
 function attach(ta) {
   detach();
 
   const cs = getComputedStyle(ta);
   const mirror = document.createElement("div");
   mirror.className = "roam-zen-mirror";
-  mirror.setAttribute("aria-hidden", "true");
   for (const prop of COPIED) mirror.style[prop] = cs[prop];
   mirror.style.color = cs.color;
   checkFont(cs).then((safe) => {
@@ -950,9 +979,10 @@ function attach(ta) {
 
   mirror.style.left = `${ta.offsetLeft}px`;
   mirror.style.top = `${ta.offsetTop}px`;
-  ta.parentNode.insertBefore(mirror, ta);
+  const host = mirrorHost(mirror);
+  ta.parentNode.insertBefore(host, ta);
   const e = {
-    ta, mirror, text: null, runs: [], caret: ta.style.caretColor, color: cs.color, frame: 0,
+    ta, mirror, host, text: null, runs: [], caret: ta.style.caretColor, color: cs.color, frame: 0,
     left: ta.offsetLeft, top: ta.offsetTop, width: null, aligned: null,
     resized: new ResizeObserver(() => measure(e)),
     scrolled: () => {
@@ -970,11 +1000,11 @@ function attach(ta) {
 
 function detach() {
   if (!editing) return;
-  const { ta, mirror, caret, frame, resized, scrolled } = editing;
+  const { ta, host, caret, frame, resized, scrolled } = editing;
   cancelAnimationFrame(frame);
   resized.disconnect();
   ta.removeEventListener("scroll", scrolled);
-  mirror.remove();
+  host.remove();
   ta.classList.remove("roam-zen-editing");
   ta.style.caretColor = caret;
   editing = null;
