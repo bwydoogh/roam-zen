@@ -370,9 +370,9 @@ const todoForms = (text) =>
 const todoBoxes = (block) =>
   [...block.querySelectorAll(".rm-checkbox")].filter((b) => b.closest(V) === block && !b.closest(".rm-block-ref"));
 
-function addTodoLabels() {
+function addTodoLabels(roots) {
   const blocks = new Set();
-  for (const box of document.querySelectorAll(`${V} .rm-checkbox`)) {
+  for (const box of within(roots, `${V} .rm-checkbox`)) {
     if (box.querySelector(`:scope > .${TODO_LABEL}`)) continue;
     const label = document.createElement("span");
     label.className = TODO_LABEL;
@@ -419,6 +419,18 @@ function findAliases(work) {
   return found;
 }
 
+// The elements matching a selector in or under any of the roots. The selector
+// still matches against the whole page, so "${V} x" finds an x whose block is
+// above the root.
+function within(roots, selector) {
+  const found = [];
+  for (const root of roots) {
+    if (root.matches?.(selector)) found.push(root);
+    for (const el of root.querySelectorAll(selector)) found.push(el);
+  }
+  return found;
+}
+
 // Reached through this, not bare window, so tools/test-logic.mjs can import the
 // module in Node.
 const roamAPI = () => globalThis.window?.roamAlphaAPI;
@@ -439,9 +451,9 @@ const aliasLinks = (block) =>
 // The aliases in a block's source, skipping alias-like snippets in code.
 const sourceAliases = (text) => findAliases(blankCode(text));
 
-function addAliasTails() {
+function addAliasTails(roots) {
   const blocks = new Set();
-  for (const a of document.querySelectorAll(`${V} .rm-alias:not([${ALIAS_TAIL}])`)) {
+  for (const a of within(roots, `${V} .rm-alias:not([${ALIAS_TAIL}])`)) {
     if (!a.closest(".rm-block-ref")) blocks.add(a.closest(V));
   }
   for (const block of blocks) {
@@ -463,8 +475,8 @@ function removeAliasTails() {
 
 // --- Callouts --------------------------------------------------------------
 
-function addCalloutLabels() {
-  for (const header of document.querySelectorAll(`${V} .rm-callout__header`)) {
+function addCalloutLabels(roots) {
+  for (const header of within(roots, `${V} .rm-callout__header`)) {
     if (header.querySelector(`:scope > .${CALLOUT_LABEL}`) || header.closest(".rm-block-ref")) continue;
     const title = header.querySelector(":scope > .rm-callout__title");
     const text = blockText(header.closest(V));
@@ -513,8 +525,8 @@ function quoteWidth(el) {
 
 // Each quote is looked at once: the attribute marks it, empty when its
 // source isn't quote lines only.
-function addQuoteIndents() {
-  for (const quote of document.querySelectorAll(`${V} blockquote.rm-bq:not([${QUOTE_MARK}]):not(.rm-block-ref *)`)) {
+function addQuoteIndents(roots) {
+  for (const quote of within(roots, `${V} blockquote.rm-bq:not([${QUOTE_MARK}]):not(.rm-block-ref *)`)) {
     const text = blockText(quote.closest(V));
     const lines = text !== null && quoteLines(text);
     quote.setAttribute(QUOTE_MARK, lines ? "lines" : "");
@@ -626,13 +638,30 @@ const DECORATIONS = [
 
 const isOn = (feature) => document.body.classList.contains(`roam-zen--${feature}`);
 
-function decorate() {
-  for (const d of DECORATIONS) if (isOn(d.feature)) d.add();
+function decorate(roots = [document]) {
+  for (const d of DECORATIONS) if (isOn(d.feature)) d.add(roots);
 }
 
-// The mirror changes as you type and holds nothing to decorate.
+// Roam Zen's own nodes hold nothing to decorate: the mirror changes as you
+// type, and the labels are added by decorate itself.
+const OWN = `.roam-zen-mirror, .${TODO_LABEL}, .${CALLOUT_LABEL}`;
+
+// Only what was added is decorated, not the whole page: opening a page's
+// linked references adds many nodes in many batches.
 function onMutations(records) {
-  if (!records.every((r) => r.target.closest?.(".roam-zen-mirror"))) decorate();
+  const added = new Set();
+  for (const r of records) {
+    for (const node of r.addedNodes) {
+      if (node.nodeType === 1 && node.isConnected && !node.closest(OWN)) added.add(node);
+    }
+  }
+  if (!added.size) return;
+  // A node inside another added node is covered by that one.
+  const roots = [...added].filter((node) => {
+    for (let up = node.parentElement; up; up = up.parentElement) if (added.has(up)) return false;
+    return true;
+  });
+  decorate(roots);
 }
 
 // Decorations are added in the observer callback, before the browser paints,
@@ -905,8 +934,13 @@ function attach(ta) {
   mirror.style.setProperty("--roam-zen-quote-bg", quote.bg);
   mirror.style.setProperty("--roam-zen-quote-bar", quote.bar);
 
+  mirror.style.left = `${ta.offsetLeft}px`;
+  mirror.style.top = `${ta.offsetTop}px`;
   ta.parentNode.insertBefore(mirror, ta);
-  editing = { ta, mirror, text: null, runs: [], caret: ta.style.caretColor, color: cs.color, frame: 0 };
+  editing = {
+    ta, mirror, text: null, runs: [], caret: ta.style.caretColor, color: cs.color, frame: 0,
+    left: ta.offsetLeft, top: ta.offsetTop, width: null, aligned: null,
+  };
   tick();
 }
 
@@ -933,25 +967,50 @@ function tick() {
     render(e);
   }
 
-  mirror.style.left = `${ta.offsetLeft}px`;
-  mirror.style.top = `${ta.offsetTop}px`;
-  mirror.style.width = `${ta.offsetWidth}px`;
-  const a = ta.getBoundingClientRect();
-  const b = mirror.getBoundingClientRect();
-  if (Math.abs(a.left - b.left) > 0.5) mirror.style.left = `${ta.offsetLeft + a.left - b.left}px`;
-  if (Math.abs(a.top - b.top) > 0.5) mirror.style.top = `${ta.offsetTop + a.top - b.top}px`;
-  mirror.scrollTop = ta.scrollTop;
+  // All reads come before any write, and a write happens only when something
+  // moved. A frame where nothing changed then costs one layout the browser
+  // had to do anyway, and touches no style: with a large theme, each forced
+  // style recalculation is expensive, and each inline style write reaches
+  // other extensions' attribute observers.
+  if (place(e)) place(e);
 
   // If the mirror wraps onto more lines than the textarea, the styled text
   // would sit away from the caret: fall back to Roam's plain editor for this
   // block. (The textarea can be taller than its text, so only "more" is a
   // reliable sign.)
   const aligned = mirror.scrollHeight <= ta.scrollHeight + 1;
-  ta.classList.toggle("roam-zen-editing", aligned);
-  ta.style.caretColor = aligned ? e.color : e.caret;
-  mirror.style.visibility = aligned ? "visible" : "hidden";
+  if (aligned !== e.aligned) {
+    e.aligned = aligned;
+    ta.classList.toggle("roam-zen-editing", aligned);
+    ta.style.caretColor = aligned ? e.color : e.caret;
+    mirror.style.visibility = aligned ? "visible" : "hidden";
+  }
+  if (mirror.scrollTop !== ta.scrollTop) mirror.scrollTop = ta.scrollTop;
 
   e.frame = requestAnimationFrame(tick);
+}
+
+// Moves the mirror onto the textarea; whether it had to. The mirror sits next
+// to the textarea, so a change in its left or top moves it by just as much.
+function place(e) {
+  const { ta, mirror } = e;
+  const width = ta.offsetWidth;
+  const a = ta.getBoundingClientRect();
+  const b = mirror.getBoundingClientRect();
+  let moved = false;
+  if (width !== e.width) {
+    mirror.style.width = `${(e.width = width)}px`;
+    moved = true;
+  }
+  if (Math.abs(a.left - b.left) > 0.5) {
+    mirror.style.left = `${(e.left += a.left - b.left)}px`;
+    moved = true;
+  }
+  if (Math.abs(a.top - b.top) > 0.5) {
+    mirror.style.top = `${(e.top += a.top - b.top)}px`;
+    moved = true;
+  }
+  return moved;
 }
 
 function onFocusIn(event) {
