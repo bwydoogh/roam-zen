@@ -9,8 +9,9 @@ All notable changes to this project are documented here.
 - While you type, the styled editor only updates the part of the text that
   changed, so other extensions that watch the page have less to process.
 - Less work while you edit a block and when a page grows, such as when you
-  open its linked references: the styled editor only moves when the block
-  does, and new content is decorated without going over the whole page again.
+  open its linked references: the styled editor only measures when the block
+  changes size, clicking into a block reuses the theme colours it read before,
+  and new content is decorated without going over the whole page again.
   Heavy themes like Roam Studio made both noticeably slow.
 - Width-neutral bold is on by default and only applies when the font's bold is
   wider than its regular, as in Roam's default font. Fonts whose bold has the

@@ -794,8 +794,22 @@ function parse(text) {
 }
 
 // The computed style of a hidden element, so the mirror can borrow the
-// theme's colours for elements Roam only renders outside the editor.
+// theme's colours for elements Roam only renders outside the editor. Each
+// probe forces a style recalculation, which a large theme makes slow, so the
+// result is kept until the theme may have changed: other classes on <html> or
+// <body>, or other stylesheets.
+const probes = new Map();
+
+const themeKey = () =>
+  `${document.documentElement.className}|${document.body.className}|${document.styleSheets.length}`;
+
 function probe(parent, tag, className) {
+  const key = `${themeKey()}|${tag}.${className}`;
+  if (!probes.has(key)) probes.set(key, look(parent, tag, className));
+  return probes.get(key);
+}
+
+function look(parent, tag, className) {
   const el = document.createElement(tag);
   el.className = className;
   el.style.cssText = "position: absolute; visibility: hidden;";
@@ -805,6 +819,7 @@ function probe(parent, tag, className) {
     bg: cs.backgroundColor,
     bar: cs.borderLeftColor,
     accent: cs.getPropertyValue("--callout-color").trim() || cs.borderLeftColor,
+    color: cs.color,
   };
   el.remove();
   return look;
@@ -927,8 +942,7 @@ function attach(ta) {
     mirror.classList.toggle("rz-real-i", safe.italic);
   });
   checkBold(cs);
-  const link = document.querySelector(".roam-block .rm-page-ref--link");
-  mirror.style.setProperty("--roam-zen-link-color", link ? getComputedStyle(link).color : cs.color);
+  mirror.style.setProperty("--roam-zen-link-color", probe(ta.parentNode, "span", "rm-page-ref rm-page-ref--link").color ?? cs.color);
   // The theme's quote colours, read from a hidden quote next to the textarea.
   const quote = probe(ta.parentNode, "blockquote", "rm-bq");
   mirror.style.setProperty("--roam-zen-quote-bg", quote.bg);
@@ -937,17 +951,29 @@ function attach(ta) {
   mirror.style.left = `${ta.offsetLeft}px`;
   mirror.style.top = `${ta.offsetTop}px`;
   ta.parentNode.insertBefore(mirror, ta);
-  editing = {
+  const e = {
     ta, mirror, text: null, runs: [], caret: ta.style.caretColor, color: cs.color, frame: 0,
     left: ta.offsetLeft, top: ta.offsetTop, width: null, aligned: null,
+    resized: new ResizeObserver(() => measure(e)),
+    scrolled: () => {
+      if (mirror.scrollTop !== ta.scrollTop) mirror.scrollTop = ta.scrollTop;
+    },
   };
+  editing = e;
+  // Both grow as lines are added, and the parent changes when what's around
+  // the textarea does. The first callback places the mirror before it is
+  // painted.
+  for (const el of [ta, mirror, ta.parentNode]) e.resized.observe(el);
+  ta.addEventListener("scroll", e.scrolled);
   tick();
 }
 
 function detach() {
   if (!editing) return;
-  const { ta, mirror, caret, frame } = editing;
+  const { ta, mirror, caret, frame, resized, scrolled } = editing;
   cancelAnimationFrame(frame);
+  resized.disconnect();
+  ta.removeEventListener("scroll", scrolled);
   mirror.remove();
   ta.classList.remove("roam-zen-editing");
   ta.style.caretColor = caret;
@@ -956,22 +982,28 @@ function detach() {
 
 // Roam changes the textarea's value without input events (autocomplete,
 // hotkeys), so the mirror follows it frame by frame while a block is edited.
+// tick reads nothing that needs layout: Roam changes the page all the time,
+// and with a large theme each forced style recalculation is slow. Sizes and
+// places are read in measure, which a ResizeObserver calls once layout is
+// done anyway.
 function tick() {
   const e = editing;
   if (!e) return;
   if (!e.ta.isConnected) return detach();
 
-  const { ta, mirror } = e;
-  if (ta.value !== e.text) {
-    e.text = ta.value;
+  if (e.ta.value !== e.text) {
+    e.text = e.ta.value;
     render(e);
   }
+  e.frame = requestAnimationFrame(tick);
+}
 
-  // All reads come before any write, and a write happens only when something
-  // moved. A frame where nothing changed then costs one layout the browser
-  // had to do anyway, and touches no style: with a large theme, each forced
-  // style recalculation is expensive, and each inline style write reaches
-  // other extensions' attribute observers.
+// Puts the mirror on the textarea and checks it wraps the same. Writes only
+// what changed: each inline style write also reaches other extensions'
+// attribute observers.
+function measure(e) {
+  if (editing !== e || !e.ta.isConnected) return;
+  const { ta, mirror } = e;
   if (place(e)) place(e);
 
   // If the mirror wraps onto more lines than the textarea, the styled text
@@ -985,9 +1017,7 @@ function tick() {
     ta.style.caretColor = aligned ? e.color : e.caret;
     mirror.style.visibility = aligned ? "visible" : "hidden";
   }
-  if (mirror.scrollTop !== ta.scrollTop) mirror.scrollTop = ta.scrollTop;
-
-  e.frame = requestAnimationFrame(tick);
+  e.scrolled();
 }
 
 // Moves the mirror onto the textarea; whether it had to. The mirror sits next
